@@ -21,7 +21,9 @@
 html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans)}
 html{touch-action:manipulation}
 html.lock,html.lock body{overflow:hidden;overscroll-behavior:none}
-html.lock body{position:fixed;left:0;right:0}
+html.lock body{position:fixed;left:0;right:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:none}
+html.lock textarea{-webkit-user-select:text;user-select:text;touch-action:manipulation}
+canvas{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 button{font:inherit;cursor:pointer}
 .pill{appearance:none;border:1.5px solid var(--ink);background:transparent;border-radius:0;padding:6px 12px;color:inherit;font-family:var(--sans);font-size:13px;font-weight:600;letter-spacing:.02em}
 .pill.primary,.pill.sel{background:var(--ink);color:var(--paper)}
@@ -475,15 +477,23 @@ function fitStage(){
   const w = Math.max(60, Math.min(fw, fh*4/3));
   st.style.width = w+'px'; st.style.height = (w*3/4)+'px';
 }
-function zoomTo(el){
-  const sh = $('sheet'), R = sh.getBoundingClientRect(), r = el.getBoundingClientRect();
+let GEO = null, ZOOM = {s:1, tx:0, ty:0, fit:1};
+function measureGeo(el){
+  const sh = $('sheet'), old = sh.style.transform, tr = sh.style.transition;
+  sh.style.transition = 'none'; sh.style.transform = '';
+  const R = sh.getBoundingClientRect(), r = el.getBoundingClientRect();
+  GEO = {L:R.left, T:R.top, x:r.left-R.left, y:r.top-R.top, w:r.width, h:r.height};
+  sh.style.transform = old; void sh.offsetWidth; sh.style.transition = tr;
+}
+function applyZoom(s, tx, ty){ ZOOM.s = s; ZOOM.tx = tx; ZOOM.ty = ty; $('sheet').style.transform = `translate(${tx}px,${ty}px) scale(${s})`; }
+function zoomTo(el, remeasure){
+  if (!GEO || remeasure) measureGeo(el);
   let left = 110, right = innerWidth - 310, top = 72, bottom = innerHeight - 16;
   if (MOBILE()){ const rh = $('right').offsetHeight || innerHeight*.3; left = 8; right = innerWidth - 8; top = 56 + (E && E.step==='draw' ? 54 : 8); bottom = innerHeight - rh - 20; }
-  const s = Math.min((right-left)/r.width, (bottom-top)/r.height, 3.4);
+  const s = Math.min((right-left)/GEO.w, (bottom-top)/GEO.h, 3.4);
   const cx = (left+right)/2, cy = (top+bottom)/2;
-  const tx = cx - s*r.width/2 - R.left - s*(r.left-R.left) + 0;
-  const ty = cy - s*r.height/2 - R.top - s*(r.top-R.top);
-  sh.style.transform = `translate(${tx}px,${ty}px) scale(${s})`;
+  ZOOM.fit = s;
+  applyZoom(s, cx - GEO.L - s*(GEO.x + GEO.w/2), cy - GEO.T - s*(GEO.y + GEO.h/2));
 }
 async function openEditor(p, el){
   if (openEditor.busy) return; openEditor.busy = true;
@@ -508,12 +518,12 @@ async function openEditor(p, el){
   hl.addEventListener('input', ()=>{ E.title = hl.value; autoH(hl); fitStage(); });
   autoH(hl); fitStage();
   renderAll(); redraw();
-  zoomTo(el);
+  GEO = null; zoomTo(el, true);
   setTimeout(()=>{ if (E){ document.documentElement.classList.add('ui'); if (MOBILE()) zoomTo(el); } }, 350);
 }
 let LOCKY = 0;
 function closeEditor(after){
-  E = null;
+  E = null; TOUCH.clear(); PINCH = null; GEO = null;
   const H = document.documentElement; H.classList.remove('ui','tools','signing');
   $('sheet').style.transform = '';
   setTimeout(()=>{ H.classList.remove('lock'); document.body.style.top = ''; $('page').classList.remove('focus'); EL = null; buildPanels(); renderPage(); scrollTo(0, LOCKY); if (after) after(); }, 860);
@@ -521,7 +531,7 @@ function closeEditor(after){
 $('close').onclick = ()=>{ if (E) rpc('release_panel', {p_id:E.p.id, p_me:ME}).catch(()=>{}); closeEditor(); };
 let wasMobile = MOBILE();
 let lastW = innerWidth;
-addEventListener('resize', ()=>{ const wChanged = innerWidth !== lastW; lastW = innerWidth; if (E && EL){ if (MOBILE() && !wChanged) return; fitStage(); zoomTo(EL); } else if (MOBILE() !== wasMobile) renderPage(); wasMobile = MOBILE(); });
+addEventListener('resize', ()=>{ const wChanged = innerWidth !== lastW; lastW = innerWidth; if (E && EL){ if (MOBILE() && !wChanged) return; fitStage(); zoomTo(EL, true); } else if (MOBILE() !== wasMobile) renderPage(); wasMobile = MOBILE(); });
 
 /* ---------- 每一步的界面 ---------- */
 function renderAll(){
@@ -609,8 +619,42 @@ function redraw(){ drawBase(); drawUser(); drawTop(); }
 
 function pt(e){ const r = cvTop.getBoundingClientRect(); return [(e.clientX-r.left)/r.width*CW, (e.clientY-r.top)/r.height*CH]; }
 let act = null;
+const TOUCH = new Map();          // 屏幕上正在接触的手指
+let PINCH = null;
+function pinchStart(){
+  // 第一根手指刚画下的那一笔作废
+  if (act && act.kind==='stroke'){ const i = E.strokes.indexOf(act.s); if (i>=0) E.strokes.splice(i,1); redraw(); }
+  if (act && act.kind==='frame'){ E.drafting = null; drawTop(); }
+  act = null;
+  const [a, b] = [...TOUCH.values()];
+  PINCH = {d0: Math.hypot(a.x-b.x, a.y-b.y) || 1, mx:(a.x+b.x)/2, my:(a.y+b.y)/2, s0:ZOOM.s, tx0:ZOOM.tx, ty0:ZOOM.ty};
+  $('sheet').style.transition = 'none';
+}
+addEventListener('pointerdown', e=>{
+  if (!E || e.pointerType!=='touch') return;
+  TOUCH.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  if (TOUCH.size===2) pinchStart();
+}, true);
+addEventListener('pointermove', e=>{
+  if (!TOUCH.has(e.pointerId)) return;
+  TOUCH.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  if (!PINCH || TOUCH.size<2 || !GEO) return;
+  const [a, b] = [...TOUCH.values()];
+  const d = Math.hypot(a.x-b.x, a.y-b.y), mx = (a.x+b.x)/2, my = (a.y+b.y)/2;
+  const s = Math.max(ZOOM.fit*.8, Math.min(ZOOM.fit*5, PINCH.s0 * d / PINCH.d0));
+  const qx = (PINCH.mx - GEO.L - PINCH.tx0) / PINCH.s0, qy = (PINCH.my - GEO.T - PINCH.ty0) / PINCH.s0;
+  applyZoom(s, mx - GEO.L - s*qx, my - GEO.T - s*qy);
+}, true);
+const touchEnd = e=>{
+  if (!TOUCH.has(e.pointerId)) return;
+  TOUCH.delete(e.pointerId);
+  if (TOUCH.size===0 && PINCH){ PINCH = null; $('sheet').style.transition = ''; if (document.activeElement && document.activeElement.id==='edHl') document.activeElement.blur(); }
+};
+addEventListener('pointerup', touchEnd, true);
+addEventListener('pointercancel', touchEnd, true);
+cvTop.addEventListener('contextmenu', e=>e.preventDefault());
 cvTop.addEventListener('pointerdown', e=>{
-  if (!E) return; cvTop.setPointerCapture(e.pointerId);
+  if (!E || PINCH || TOUCH.size>1) return; cvTop.setPointerCapture(e.pointerId);
   const [x,y] = pt(e); E.hist = E.hist || [];
   if (E.step==='frame'){ E.drafting = [[x/CW, y/CH]]; act = {kind:'frame', x0:x/CW, y0:y/CH}; drawTop(); return; }
   if (E.step!=='draw') return;
@@ -627,7 +671,7 @@ cvTop.addEventListener('pointerdown', e=>{
   E.strokes.push(s); E.hist.push('stroke'); act = {kind:'stroke', s}; drawUser();
 });
 cvTop.addEventListener('pointermove', e=>{
-  if (!act || !E) return;
+  if (!act || !E || PINCH) return;
   const [x,y] = pt(e);
   if (act.kind==='stroke'){ act.s.pts.push([x,y]); if (act.s.erase) drawBase(); drawUser(); }
   if (act.kind==='clue'){ act.s.pts.push([x,y]); drawTop(); }

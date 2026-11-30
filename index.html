@@ -300,7 +300,7 @@ const TXT = {
     drawHere:'在画面上拖出框', next:'就改这里', custom:'不想用这个题目？', customPh:'自己出一个题目',
     modT:'顺着线条改', modH:'在框里把它改成别的东西，拿掉框以后要看起来本来就是这样。标题可以保留，也可以改。',
     zin:'放大', zout:'缩小', del:'删除',
-    pen:'笔', erase:'橡皮', undo:'撤一笔',
+    pen:'笔', erase:'橡皮', undo:'撤一笔', fit:'复位',
     hlPh:'写标题', bodyPh:'写报道（可以不写）', done:'改好了', doneNew:'画好了',
     signT:'署名，然后刊登', signH:'在版面底部选你的角色，写上名字。', grow:'把这个版面放大一格', finish:'标记为暂时完成', publish:'刊登',
     namePh:'名字（可以不写）', anon:'某位读者',
@@ -319,7 +319,7 @@ const TXT = {
     drawHere:'Drag a frame on the picture', next:'Change this part', custom:'Want your own prompt?', customPh:'Write your own prompt',
     modT:'Follow the lines', modH:'Turn what is in the box into something else. Without the box, it should look like it was always that way. Keep the headline or rewrite it.',
     zin:'Bigger', zout:'Smaller', del:'Delete',
-    pen:'Pen', erase:'Eraser', undo:'Undo',
+    pen:'Pen', erase:'Eraser', undo:'Undo', fit:'Fit',
     hlPh:'Headline', bodyPh:'Report (optional)', done:'Done', doneNew:'Done',
     signT:'Sign and publish', signH:'Pick your role at the bottom of the panel and add a name.', grow:'Make this panel one step bigger', finish:'Mark as finished for now', publish:'Publish',
     namePh:'name (optional)', anon:'a reader',
@@ -489,7 +489,7 @@ function applyZoom(s, tx, ty){ ZOOM.s = s; ZOOM.tx = tx; ZOOM.ty = ty; $('sheet'
 function zoomTo(el, remeasure){
   if (!GEO || remeasure) measureGeo(el);
   let left = 110, right = innerWidth - 310, top = 72, bottom = innerHeight - 16;
-  if (MOBILE()){ const rh = $('right').offsetHeight || innerHeight*.3; left = 8; right = innerWidth - 8; top = 56 + (E && E.step==='draw' ? 54 : 8); bottom = innerHeight - rh - 20; }
+  if (MOBILE()){ const rh = $('right').offsetHeight || innerHeight*.3; left = 8; right = innerWidth - 8; top = 56 + 54; bottom = innerHeight - rh - 20; }
   const s = Math.min((right-left)/GEO.w, (bottom-top)/GEO.h, 3.4);
   const cx = (left+right)/2, cy = (top+bottom)/2;
   ZOOM.fit = s;
@@ -523,7 +523,7 @@ async function openEditor(p, el){
 }
 let LOCKY = 0;
 function closeEditor(after){
-  E = null; TOUCH.clear(); PINCH = null; GEO = null;
+  E = null; PINCH = null; act = null; GEO = null;
   const H = document.documentElement; H.classList.remove('ui','tools','signing');
   $('sheet').style.transform = '';
   setTimeout(()=>{ H.classList.remove('lock'); document.body.style.top = ''; $('page').classList.remove('focus'); EL = null; buildPanels(); renderPage(); scrollTo(0, LOCKY); if (after) after(); }, 860);
@@ -542,17 +542,20 @@ function renderAll(){
   $('steps').innerHTML = names.map((n,i)=>`<span class="${i===k?'now':i<k?'done':''}">${i+1}. ${n}</span>`).join('');
   $('close').textContent = t('close');
   $('edHl').readOnly = (s!=='draw');
-  H.classList.toggle('tools', s==='draw');
+  H.classList.toggle('tools', true);
   renderLeft(); renderRight();
   if (MOBILE() && EL && document.documentElement.classList.contains('ui')) requestAnimationFrame(()=>zoomTo(EL));
 }
 function renderLeft(){
-  if (E.step!=='draw') return;
+  const zoomBtns = `<button class="pill" id="zIn">＋</button><button class="pill" id="zOut">－</button><button class="pill" id="zFit">${t('fit')}</button>`;
+  if (E.step!=='draw'){ $('left').innerHTML = zoomBtns; bindZoom(); return; }
   $('left').innerHTML = ['pen','erase'].map(k=>`<button class="pill ${E.tool===k?'sel':''}" data-tool="${k}">${t(k)}</button>`).join('')
-    + `<button class="pill" id="undo">${t('undo')}</button>`;
+    + `<button class="pill" id="undo">${t('undo')}</button>` + zoomBtns;
+  bindZoom();
   $('left').querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>{ E.tool = b.dataset.tool; renderLeft(); });
   $('undo').onclick = ()=>{ E.strokes.pop(); redraw(); };
 }
+function bindZoom(){ $('zIn').onclick = ()=>zoomBy(1.35); $('zOut').onclick = ()=>zoomBy(1/1.35); $('zFit').onclick = ()=>{ $('sheet').style.transition=''; zoomTo(EL); }; }
 const HS = 22;
 function renderRight(){
   const sd = $('right'), s = E.step;
@@ -619,44 +622,52 @@ function redraw(){ drawBase(); drawUser(); drawTop(); }
 
 function pt(e){ const r = cvTop.getBoundingClientRect(); return [(e.clientX-r.left)/r.width*CW, (e.clientY-r.top)/r.height*CH]; }
 let act = null;
-const TOUCH = new Map();          // 屏幕上正在接触的手指
 let PINCH = null;
-function pinchStart(){
-  // 第一根手指刚画下的那一笔作废
+const tp = t => ({x:t.clientX, y:t.clientY});
+function cancelAct(){
+  // 双指一落下，第一根手指刚画的那一笔作废
   if (act && act.kind==='stroke'){ const i = E.strokes.indexOf(act.s); if (i>=0) E.strokes.splice(i,1); redraw(); }
   if (act && act.kind==='frame'){ E.drafting = null; drawTop(); }
   act = null;
-  const [a, b] = [...TOUCH.values()];
+}
+addEventListener('touchstart', e=>{
+  if (!E || e.touches.length < 2) return;
+  cancelAct();
+  const a = tp(e.touches[0]), b = tp(e.touches[1]);
   PINCH = {d0: Math.hypot(a.x-b.x, a.y-b.y) || 1, mx:(a.x+b.x)/2, my:(a.y+b.y)/2, s0:ZOOM.s, tx0:ZOOM.tx, ty0:ZOOM.ty};
   $('sheet').style.transition = 'none';
-}
-addEventListener('pointerdown', e=>{
-  if (!E || e.pointerType!=='touch') return;
-  TOUCH.set(e.pointerId, {x:e.clientX, y:e.clientY});
-  if (TOUCH.size===2) pinchStart();
-}, true);
-addEventListener('pointermove', e=>{
-  if (!TOUCH.has(e.pointerId)) return;
-  TOUCH.set(e.pointerId, {x:e.clientX, y:e.clientY});
-  if (!PINCH || TOUCH.size<2 || !GEO) return;
-  const [a, b] = [...TOUCH.values()];
-  const d = Math.hypot(a.x-b.x, a.y-b.y), mx = (a.x+b.x)/2, my = (a.y+b.y)/2;
-  const s = Math.max(ZOOM.fit*.8, Math.min(ZOOM.fit*5, PINCH.s0 * d / PINCH.d0));
-  const qx = (PINCH.mx - GEO.L - PINCH.tx0) / PINCH.s0, qy = (PINCH.my - GEO.T - PINCH.ty0) / PINCH.s0;
-  applyZoom(s, mx - GEO.L - s*qx, my - GEO.T - s*qy);
-}, true);
+  e.preventDefault();
+}, {passive:false, capture:true});
+addEventListener('touchmove', e=>{
+  if (!E) return;
+  if (e.touches.length >= 2 && PINCH && GEO){
+    const a = tp(e.touches[0]), b = tp(e.touches[1]);
+    const d = Math.hypot(a.x-b.x, a.y-b.y), mx = (a.x+b.x)/2, my = (a.y+b.y)/2;
+    const sc = Math.max(ZOOM.fit*.6, Math.min(ZOOM.fit*6, PINCH.s0 * d / PINCH.d0));
+    const qx = (PINCH.mx - GEO.L - PINCH.tx0) / PINCH.s0, qy = (PINCH.my - GEO.T - PINCH.ty0) / PINCH.s0;
+    applyZoom(sc, mx - GEO.L - sc*qx, my - GEO.T - sc*qy);
+  }
+  if (e.target.tagName !== 'TEXTAREA') e.preventDefault();
+}, {passive:false, capture:true});
 const touchEnd = e=>{
-  if (!TOUCH.has(e.pointerId)) return;
-  TOUCH.delete(e.pointerId);
-  if (TOUCH.size===0 && PINCH){ PINCH = null; $('sheet').style.transition = ''; if (document.activeElement && document.activeElement.id==='edHl') document.activeElement.blur(); }
+  if (PINCH && e.touches.length === 0){ PINCH = null; $('sheet').style.transition = ''; const a = document.activeElement; if (a && a.id==='edHl') a.blur(); }
 };
-addEventListener('pointerup', touchEnd, true);
-addEventListener('pointercancel', touchEnd, true);
+addEventListener('touchend', touchEnd, true);
+addEventListener('touchcancel', touchEnd, true);
+const TOUCH = {size:0, clear(){}};
+// 放大、缩小、复位按钮：以屏幕中间为中心
+function zoomBy(k){
+  if (!GEO) return;
+  const cx = innerWidth/2, cy = MOBILE() ? (110 + innerHeight - ($('right').offsetHeight||0) - 20)/2 : innerHeight/2;
+  const sc = Math.max(ZOOM.fit*.6, Math.min(ZOOM.fit*6, ZOOM.s * k));
+  const qx = (cx - GEO.L - ZOOM.tx) / ZOOM.s, qy = (cy - GEO.T - ZOOM.ty) / ZOOM.s;
+  applyZoom(sc, cx - GEO.L - sc*qx, cy - GEO.T - sc*qy);
+}
 cvTop.addEventListener('contextmenu', e=>e.preventDefault());
 cvTop.addEventListener('pointerdown', e=>{
-  if (!E || PINCH || TOUCH.size>1) return; cvTop.setPointerCapture(e.pointerId);
+  if (!E || PINCH || act) return; cvTop.setPointerCapture(e.pointerId);
   const [x,y] = pt(e); E.hist = E.hist || [];
-  if (E.step==='frame'){ E.drafting = [[x/CW, y/CH]]; act = {kind:'frame', x0:x/CW, y0:y/CH}; drawTop(); return; }
+  if (E.step==='frame'){ E.drafting = [[x/CW, y/CH]]; act = {kind:'frame', x0:x/CW, y0:y/CH, pid:e.pointerId}; drawTop(); return; }
   if (E.step!=='draw') return;
   if (E.tool==='move' && E.sel>=0){
     const im = E.images[E.sel];
@@ -668,10 +679,10 @@ cvTop.addEventListener('pointerdown', e=>{
   }
   if (E.tool==='clue'){ const s = {pts:[[x,y]]}; E.clues.push(s); E.hist.push('clue'); act = {kind:'clue', s}; drawTop(); return; }
   const s = {pts:[[x,y]], w: E.tool==='thick'?14:E.tool==='erase'?30:4.5, erase:E.tool==='erase'};
-  E.strokes.push(s); E.hist.push('stroke'); act = {kind:'stroke', s}; drawUser();
+  E.strokes.push(s); E.hist.push('stroke'); act = {kind:'stroke', s, pid:e.pointerId}; drawUser();
 });
 cvTop.addEventListener('pointermove', e=>{
-  if (!act || !E || PINCH) return;
+  if (!act || !E || PINCH || (act.pid!=null && act.pid!==e.pointerId)) return;
   const [x,y] = pt(e);
   if (act.kind==='stroke'){ act.s.pts.push([x,y]); if (act.s.erase) drawBase(); drawUser(); }
   if (act.kind==='clue'){ act.s.pts.push([x,y]); drawTop(); }
@@ -685,7 +696,8 @@ cvTop.addEventListener('pointermove', e=>{
   }
 });
 cvTop.addEventListener('wheel', e=>{ if (E && E.step==='draw' && E.sel>=0){ e.preventDefault(); scaleSel(e.deltaY<0 ? 1.06 : 1/1.06); } }, {passive:false});
-cvTop.addEventListener('pointerup', ()=>{
+cvTop.addEventListener('pointerup', e=>{
+  if (act && act.pid!=null && act.pid!==e.pointerId) return;
   if (act && act.kind==='frame' && E.drafting && E.drafting.length>=3){
     const xs = E.drafting.map(p=>p[0]), ys = E.drafting.map(p=>p[1]);
     if (Math.max(...xs)-Math.min(...xs) > .05 && Math.max(...ys)-Math.min(...ys) > .05) E.framePath = E.drafting;
